@@ -1,6 +1,6 @@
 'use client';
 
-import { FormEvent, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useState } from 'react';
 
 type AnalysisData = {
   riskLevel: string;
@@ -9,6 +9,12 @@ type AnalysisData = {
   suggestedResponse: string;
   documentationChecklist: string[];
   legalWatchouts: string[];
+};
+
+type AnalyzeResponse = {
+  result?: string;
+  error?: string;
+  retryAfter?: number;
 };
 
 const emptyAnalysis: AnalysisData = {
@@ -59,6 +65,23 @@ export default function Home() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+  const [retryAfter, setRetryAfter] = useState(0);
+
+  useEffect(() => {
+    if (!retryAfter) return;
+
+    const timer = setInterval(() => {
+      setRetryAfter((seconds) => {
+        if (seconds <= 1) {
+          clearInterval(timer);
+          return 0;
+        }
+        return seconds - 1;
+      });
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [retryAfter]);
 
   const riskPillClass = useMemo(() => {
     if (!analysis) return 'bg-slate-200 text-slate-700';
@@ -70,7 +93,7 @@ export default function Home() {
 
   const runAnalysis = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!input.trim()) return;
+    if (!input.trim() || retryAfter > 0) return;
 
     setLoading(true);
     setError('');
@@ -83,11 +106,15 @@ export default function Home() {
         body: JSON.stringify({ input }),
       });
 
+      const data = (await response.json()) as AnalyzeResponse;
+
       if (!response.ok) {
-        throw new Error('Unable to analyze this situation right now.');
+        if (response.status === 429 && data.retryAfter) {
+          setRetryAfter(data.retryAfter);
+        }
+        throw new Error(data.error || 'Unable to analyze this situation right now.');
       }
 
-      const data = (await response.json()) as { result?: string; error?: string };
       if (!data.result) {
         throw new Error(data.error || 'No analysis returned.');
       }
@@ -132,15 +159,16 @@ export default function Home() {
           <div className="mt-4 flex flex-wrap items-center gap-3">
             <button
               type="submit"
-              disabled={loading || !input.trim()}
+              disabled={loading || !input.trim() || retryAfter > 0}
               className="rounded-xl bg-brandBlue px-6 py-3 text-sm font-semibold text-white transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {loading ? 'Analyzing...' : 'Analyze Situation'}
+              {loading ? 'Analyzing...' : retryAfter > 0 ? `Try again in ${retryAfter}s` : 'Analyze Situation'}
             </button>
             {analysis && !loading ? (
               <button
                 type="submit"
-                className="rounded-xl border border-slate-300 px-6 py-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+                disabled={retryAfter > 0}
+                className="rounded-xl border border-slate-300 px-6 py-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Regenerate Analysis
               </button>
