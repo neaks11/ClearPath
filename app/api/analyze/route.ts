@@ -3,34 +3,50 @@ import { NextResponse } from 'next/server';
 
 const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
-const basePrompt = `You are an experienced HR director and employment risk advisor.
+type AnalyzeRequest = {
+  input?: string;
+  compareInput?: string;
+  managerMode?: boolean;
+};
 
-Analyze the following workplace situation:
+const outputFormat = `Return your answer in this exact format:
 
-[USER INPUT]
-
-Return your answer in this exact format:
-
-Risk Level: (Low, Medium, High + explanation)
+Scenario Type: (Termination, Harassment, Performance, Attendance, Accommodation, Other + one-line reason)
+Confidence Score: (0-100 + one line explaining confidence)
+Risk Level: (Low, Medium, High + short explanation)
+Why This Matters: (1-2 lines)
+Recommended next step based on best practices: (single sentence)
 
 Recommended Actions:
+Immediate:
+* Step
 
-* Step 1
-* Step 2
-* Step 3
+Next Steps:
+* Step
+
+If Escalates:
+* Step
 
 Suggested HR Response:
 (Professional, clear response message)
 
 Documentation Checklist:
+* Exact item with dates/witnesses/prior actions where relevant
 
-* Item 1
-* Item 2
-* Item 3
+Suggested Timeline:
+* Day 1: ...
+* Week 1: ...
+* Week 2+: ...
+
+Missing Info Prompt:
+* Information that would improve confidence
 
 Legal Watchouts:
+* List risks or write "None"
 
-* List any risks or leave blank if none
+Option Comparison:
+* If two options were provided: compare Option A vs Option B and recommend one.
+* If no second option was provided: write "Not requested".
 
 Keep answers concise, practical, and professional.
 Do not assume missing facts.`;
@@ -48,11 +64,7 @@ function getRetryAfterSeconds(error: unknown): number {
   }
 
   const retryAfter = Number(retryAfterHeader);
-  if (Number.isFinite(retryAfter) && retryAfter > 0) {
-    return Math.ceil(retryAfter);
-  }
-
-  return 20;
+  return Number.isFinite(retryAfter) && retryAfter > 0 ? Math.ceil(retryAfter) : 20;
 }
 
 function isRateLimitError(error: unknown): boolean {
@@ -64,7 +76,7 @@ function isRateLimitError(error: unknown): boolean {
 
 export async function POST(request: Request) {
   try {
-    const { input } = (await request.json()) as { input?: string };
+    const { input, compareInput, managerMode } = (await request.json()) as AnalyzeRequest;
 
     if (!input || !input.trim()) {
       return NextResponse.json({ error: 'Situation input is required.' }, { status: 400 });
@@ -74,19 +86,26 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Missing OPENAI_API_KEY configuration.' }, { status: 500 });
     }
 
+    const managerInstruction = managerMode
+      ? 'Use plain language suitable for frontline managers. Avoid legal jargon.'
+      : 'Use HR-professional tone suitable for leadership communication.';
+
+    const comparisonSection = compareInput?.trim()
+      ? `\n\nOption A:\n${input.trim()}\n\nOption B:\n${compareInput.trim()}`
+      : `\n\nSituation:\n${input.trim()}`;
+
     const completion = await client.responses.create({
       model: 'gpt-4.1-mini',
       temperature: 0.4,
       input: [
         {
           role: 'user',
-          content: `${basePrompt}\n\n${input.trim()}`,
+          content: `You are an experienced HR director and employment risk advisor.\n${managerInstruction}\n\n${outputFormat}${comparisonSection}`,
         },
       ],
     });
 
     const result = completion.output_text?.trim();
-
     if (!result) {
       return NextResponse.json({ error: 'No analysis returned from model.' }, { status: 502 });
     }
@@ -98,10 +117,7 @@ export async function POST(request: Request) {
     if (isRateLimitError(error)) {
       const retryAfter = getRetryAfterSeconds(error);
       return NextResponse.json(
-        {
-          error: `Rate limit reached. Please wait ${retryAfter} seconds and try again.`,
-          retryAfter,
-        },
+        { error: `Rate limit reached. Please wait ${retryAfter} seconds and try again.`, retryAfter },
         { status: 429 },
       );
     }

@@ -30,7 +30,9 @@ npm run dev
 
 - Situation input for workplace scenarios
 - Structured HR analysis output cards
-- Risk level display with color coding
+- Scenario type detection + confidence framing
+- Immediate / Next Steps / If Escalates action framework
 - Suggested response with copy action
-- Regenerate analysis flow
+- Documentation prompts, timeline, missing-info prompts
+- Manager mode toggle + optional two-option comparison
 - API route integration with OpenAI

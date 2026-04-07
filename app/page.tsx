@@ -3,12 +3,22 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 
 type AnalysisData = {
+  scenarioType: string;
+  confidenceScore: string;
+  confidenceReason: string;
   riskLevel: string;
   riskExplanation: string;
-  recommendedActions: string[];
+  whyThisMatters: string;
+  bestPracticeStep: string;
+  immediateActions: string[];
+  nextActions: string[];
+  escalationActions: string[];
   suggestedResponse: string;
   documentationChecklist: string[];
+  timeline: string[];
+  missingInfo: string[];
   legalWatchouts: string[];
+  optionComparison: string[];
 };
 
 type AnalyzeResponse = {
@@ -18,13 +28,30 @@ type AnalyzeResponse = {
 };
 
 const emptyAnalysis: AnalysisData = {
+  scenarioType: '',
+  confidenceScore: '',
+  confidenceReason: '',
   riskLevel: '',
   riskExplanation: '',
-  recommendedActions: [],
+  whyThisMatters: '',
+  bestPracticeStep: '',
+  immediateActions: [],
+  nextActions: [],
+  escalationActions: [],
   suggestedResponse: '',
   documentationChecklist: [],
+  timeline: [],
+  missingInfo: [],
   legalWatchouts: [],
+  optionComparison: [],
 };
+
+function extractSection(raw: string, label: string, nextLabels: string[]): string {
+  const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const next = nextLabels.map((item) => item.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  const pattern = new RegExp(`${escaped}:\\s*([\\s\\S]*?)(?=\\n(?:${next}):|$)`, 'i');
+  return raw.match(pattern)?.[1]?.trim() ?? '';
+}
 
 function parseList(section: string): string[] {
   return section
@@ -32,35 +59,50 @@ function parseList(section: string): string[] {
     .map((line) => line.trim())
     .filter((line) => line.startsWith('*'))
     .map((line) => line.replace(/^\*\s*/, '').trim())
-    .filter(Boolean);
+    .filter((line) => line.toLowerCase() !== 'none' && line.toLowerCase() !== 'not requested');
 }
 
 function parseAnalysis(raw: string): AnalysisData {
-  const sections = {
-    riskLevel: raw.match(/Risk Level:\s*([\s\S]*?)(?=\nRecommended Actions:|$)/i)?.[1]?.trim() ?? '',
-    recommendedActions:
-      raw.match(/Recommended Actions:\s*([\s\S]*?)(?=\nSuggested HR Response:|$)/i)?.[1]?.trim() ?? '',
-    suggestedResponse:
-      raw.match(/Suggested HR Response:\s*([\s\S]*?)(?=\nDocumentation Checklist:|$)/i)?.[1]?.trim() ?? '',
-    documentationChecklist:
-      raw.match(/Documentation Checklist:\s*([\s\S]*?)(?=\nLegal Watchouts:|$)/i)?.[1]?.trim() ?? '',
-    legalWatchouts: raw.match(/Legal Watchouts:\s*([\s\S]*?)$/i)?.[1]?.trim() ?? '',
-  };
+  const scenarioType = extractSection(raw, 'Scenario Type', ['Confidence Score']);
+  const confidenceRaw = extractSection(raw, 'Confidence Score', ['Risk Level']);
+  const [confidenceScore, ...confidenceReason] = confidenceRaw.split(/\s*-\s*|:\s*/);
+  const riskRaw = extractSection(raw, 'Risk Level', ['Why This Matters']);
+  const [riskLevel, ...riskExplanation] = riskRaw.split(/\s*-\s*|:\s*/);
 
-  const [riskLevel, ...riskDescription] = sections.riskLevel.split(/\s*-\s*|:\s*/);
+  const actions = extractSection(raw, 'Recommended Actions', [
+    'Suggested HR Response',
+    'Documentation Checklist',
+    'Suggested Timeline',
+    'Missing Info Prompt',
+    'Legal Watchouts',
+    'Option Comparison',
+  ]);
 
   return {
-    riskLevel: riskLevel?.trim() || 'Unknown',
-    riskExplanation: riskDescription.join(' - ').trim() || sections.riskLevel,
-    recommendedActions: parseList(sections.recommendedActions),
-    suggestedResponse: sections.suggestedResponse,
-    documentationChecklist: parseList(sections.documentationChecklist),
-    legalWatchouts: parseList(sections.legalWatchouts),
+    scenarioType,
+    confidenceScore: confidenceScore.trim(),
+    confidenceReason: confidenceReason.join(' - ').trim(),
+    riskLevel: riskLevel.trim() || 'Unknown',
+    riskExplanation: riskExplanation.join(' - ').trim() || riskRaw,
+    whyThisMatters: extractSection(raw, 'Why This Matters', ['Recommended next step based on best practices']),
+    bestPracticeStep: extractSection(raw, 'Recommended next step based on best practices', ['Recommended Actions']),
+    immediateActions: parseList(extractSection(actions, 'Immediate', ['Next Steps', 'If Escalates'])),
+    nextActions: parseList(extractSection(actions, 'Next Steps', ['If Escalates'])),
+    escalationActions: parseList(extractSection(actions, 'If Escalates', ['Suggested HR Response'])),
+    suggestedResponse: extractSection(raw, 'Suggested HR Response', ['Documentation Checklist']),
+    documentationChecklist: parseList(extractSection(raw, 'Documentation Checklist', ['Suggested Timeline'])),
+    timeline: parseList(extractSection(raw, 'Suggested Timeline', ['Missing Info Prompt'])),
+    missingInfo: parseList(extractSection(raw, 'Missing Info Prompt', ['Legal Watchouts'])),
+    legalWatchouts: parseList(extractSection(raw, 'Legal Watchouts', ['Option Comparison'])),
+    optionComparison: parseList(extractSection(raw, 'Option Comparison', [])),
   };
 }
 
 export default function Home() {
   const [input, setInput] = useState('');
+  const [compareInput, setCompareInput] = useState('');
+  const [compareMode, setCompareMode] = useState(false);
+  const [managerMode, setManagerMode] = useState(false);
   const [analysis, setAnalysis] = useState<AnalysisData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -69,17 +111,7 @@ export default function Home() {
 
   useEffect(() => {
     if (!retryAfter) return;
-
-    const timer = setInterval(() => {
-      setRetryAfter((seconds) => {
-        if (seconds <= 1) {
-          clearInterval(timer);
-          return 0;
-        }
-        return seconds - 1;
-      });
-    }, 1000);
-
+    const timer = setInterval(() => setRetryAfter((seconds) => (seconds <= 1 ? 0 : seconds - 1)), 1000);
     return () => clearInterval(timer);
   }, [retryAfter]);
 
@@ -97,28 +129,25 @@ export default function Home() {
 
     setLoading(true);
     setError('');
-    setCopied(false);
 
     try {
       const response = await fetch('/api/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ input }),
+        body: JSON.stringify({
+          input,
+          compareInput: compareMode ? compareInput : undefined,
+          managerMode,
+        }),
       });
 
       const data = (await response.json()) as AnalyzeResponse;
-
       if (!response.ok) {
-        if (response.status === 429 && data.retryAfter) {
-          setRetryAfter(data.retryAfter);
-        }
+        if (response.status === 429 && data.retryAfter) setRetryAfter(data.retryAfter);
         throw new Error(data.error || 'Unable to analyze this situation right now.');
       }
 
-      if (!data.result) {
-        throw new Error(data.error || 'No analysis returned.');
-      }
-
+      if (!data.result) throw new Error('No analysis returned.');
       setAnalysis(parseAnalysis(data.result));
     } catch (err) {
       setAnalysis(emptyAnalysis);
@@ -137,7 +166,7 @@ export default function Home() {
 
   return (
     <main className="min-h-screen bg-slateBg px-4 py-10 md:py-16">
-      <div className="mx-auto w-full max-w-4xl space-y-8">
+      <div className="mx-auto w-full max-w-5xl space-y-8">
         <header className="space-y-3 rounded-3xl bg-white p-8 shadow-soft">
           <p className="text-sm font-semibold uppercase tracking-[0.18em] text-brandBlue">Clear Path</p>
           <h1 className="text-3xl font-semibold leading-tight text-deepNavy md:text-4xl">
@@ -145,18 +174,41 @@ export default function Home() {
           </h1>
         </header>
 
-        <form onSubmit={runAnalysis} className="rounded-3xl bg-white p-6 shadow-soft md:p-8">
-          <label htmlFor="situation" className="mb-3 block text-sm font-medium text-slate-700">
-            Situation Input
-          </label>
+        <form onSubmit={runAnalysis} className="space-y-4 rounded-3xl bg-white p-6 shadow-soft md:p-8">
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setManagerMode((current) => !current)}
+              className={`rounded-full px-4 py-2 text-sm font-medium ${managerMode ? 'bg-brandBlue text-white' : 'bg-slate-100 text-slate-700'}`}
+            >
+              {managerMode ? 'Manager Version: ON' : 'HR Version: ON'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setCompareMode((current) => !current)}
+              className={`rounded-full px-4 py-2 text-sm font-medium ${compareMode ? 'bg-brandBlue text-white' : 'bg-slate-100 text-slate-700'}`}
+            >
+              Compare 2 options
+            </button>
+          </div>
+
           <textarea
-            id="situation"
             value={input}
             onChange={(event) => setInput(event.target.value)}
             placeholder="Describe your workplace situation (no names or confidential info needed)..."
-            className="min-h-48 w-full rounded-2xl border border-slate-200 bg-slate-50 p-4 text-base text-slate-800 outline-none transition focus:border-brandBlue focus:ring-2 focus:ring-brandBlue/30"
+            className="min-h-44 w-full rounded-2xl border border-slate-200 bg-slate-50 p-4 text-base text-slate-800 outline-none transition focus:border-brandBlue focus:ring-2 focus:ring-brandBlue/30"
           />
-          <div className="mt-4 flex flex-wrap items-center gap-3">
+
+          {compareMode ? (
+            <textarea
+              value={compareInput}
+              onChange={(event) => setCompareInput(event.target.value)}
+              placeholder="Optional Option B to compare (e.g., final warning instead of termination)..."
+              className="min-h-32 w-full rounded-2xl border border-slate-200 bg-slate-50 p-4 text-base text-slate-800 outline-none transition focus:border-brandBlue focus:ring-2 focus:ring-brandBlue/30"
+            />
+          ) : null}
+
+          <div className="flex flex-wrap items-center gap-3">
             <button
               type="submit"
               disabled={loading || !input.trim() || retryAfter > 0}
@@ -164,78 +216,92 @@ export default function Home() {
             >
               {loading ? 'Analyzing...' : retryAfter > 0 ? `Try again in ${retryAfter}s` : 'Analyze Situation'}
             </button>
-            {analysis && !loading ? (
-              <button
-                type="submit"
-                disabled={retryAfter > 0}
-                className="rounded-xl border border-slate-300 px-6 py-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Regenerate Analysis
-              </button>
-            ) : null}
           </div>
-          {error ? <p className="mt-3 text-sm text-riskRed">{error}</p> : null}
+          {error ? <p className="text-sm text-riskRed">{error}</p> : null}
         </form>
 
-        <section
-          className={`grid gap-4 transition-all duration-500 md:grid-cols-2 ${analysis ? 'translate-y-0 opacity-100' : 'pointer-events-none translate-y-2 opacity-0'}`}
-          aria-live="polite"
-        >
-          {analysis ? (
-            <>
+        {analysis ? (
+          <section className="grid gap-4 transition-all duration-500 md:grid-cols-2" aria-live="polite">
+            <article className="rounded-3xl bg-white p-6 shadow-soft">
+              <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">Scenario Type</h2>
+              <p className="mt-2 text-slate-700">{analysis.scenarioType}</p>
+            </article>
+
+            <article className="rounded-3xl bg-white p-6 shadow-soft">
+              <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">Confidence Score</h2>
+              <p className="mt-2 text-slate-900">{analysis.confidenceScore}</p>
+              <p className="mt-1 text-sm text-slate-600">{analysis.confidenceReason}</p>
+            </article>
+
+            <article className="rounded-3xl bg-white p-6 shadow-soft md:col-span-2">
+              <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">Risk Level</h2>
+              <div className="mt-3 flex flex-wrap items-center gap-3">
+                <span className={`rounded-full px-4 py-1 text-sm font-semibold ${riskPillClass}`}>{analysis.riskLevel}</span>
+                <p className="text-slate-700">{analysis.riskExplanation}</p>
+              </div>
+            </article>
+
+            <article className="rounded-3xl bg-white p-6 shadow-soft md:col-span-2">
+              <h3 className="text-lg font-semibold text-deepNavy">Why This Matters</h3>
+              <p className="mt-3 text-slate-700">{analysis.whyThisMatters}</p>
+              <p className="mt-3 rounded-xl bg-slate-50 p-3 text-sm font-medium text-slate-700">
+                Recommended next step based on best practices: {analysis.bestPracticeStep}
+              </p>
+            </article>
+
+            <article className="rounded-3xl bg-white p-6 shadow-soft">
+              <h3 className="text-lg font-semibold text-deepNavy">Recommended Actions: Immediate</h3>
+              <ul className="mt-3 list-disc space-y-2 pl-5 text-slate-700">{analysis.immediateActions.map((item) => <li key={item}>{item}</li>)}</ul>
+            </article>
+
+            <article className="rounded-3xl bg-white p-6 shadow-soft">
+              <h3 className="text-lg font-semibold text-deepNavy">Recommended Actions: Next Steps</h3>
+              <ul className="mt-3 list-disc space-y-2 pl-5 text-slate-700">{analysis.nextActions.map((item) => <li key={item}>{item}</li>)}</ul>
+            </article>
+
+            <article className="rounded-3xl bg-white p-6 shadow-soft md:col-span-2">
+              <h3 className="text-lg font-semibold text-deepNavy">If Escalates</h3>
+              <ul className="mt-3 list-disc space-y-2 pl-5 text-slate-700">{analysis.escalationActions.map((item) => <li key={item}>{item}</li>)}</ul>
+            </article>
+
+            <article className="rounded-3xl bg-white p-6 shadow-soft md:col-span-2">
+              <div className="flex items-center justify-between gap-3">
+                <h3 className="text-lg font-semibold text-deepNavy">Suggested HR Response</h3>
+                <button type="button" onClick={copyResponse} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">
+                  {copied ? 'Copied!' : 'Copy'}
+                </button>
+              </div>
+              <p className="mt-3 whitespace-pre-wrap text-slate-700">{analysis.suggestedResponse}</p>
+            </article>
+
+            <article className="rounded-3xl bg-white p-6 shadow-soft">
+              <h3 className="text-lg font-semibold text-deepNavy">Document these EXACT things</h3>
+              <ul className="mt-3 list-disc space-y-2 pl-5 text-slate-700">{analysis.documentationChecklist.map((item) => <li key={item}>{item}</li>)}</ul>
+            </article>
+
+            <article className="rounded-3xl bg-white p-6 shadow-soft">
+              <h3 className="text-lg font-semibold text-deepNavy">Suggested Timeline</h3>
+              <ul className="mt-3 list-disc space-y-2 pl-5 text-slate-700">{analysis.timeline.map((item) => <li key={item}>{item}</li>)}</ul>
+            </article>
+
+            <article className="rounded-3xl bg-white p-6 shadow-soft">
+              <h3 className="text-lg font-semibold text-deepNavy">Missing Info Prompt</h3>
+              <ul className="mt-3 list-disc space-y-2 pl-5 text-slate-700">{analysis.missingInfo.map((item) => <li key={item}>{item}</li>)}</ul>
+            </article>
+
+            <article className="rounded-3xl bg-white p-6 shadow-soft">
+              <h3 className="text-lg font-semibold text-deepNavy">Legal Watchouts</h3>
+              <ul className="mt-3 list-disc space-y-2 pl-5 text-slate-700">{analysis.legalWatchouts.map((item) => <li key={item}>{item}</li>)}</ul>
+            </article>
+
+            {analysis.optionComparison.length ? (
               <article className="rounded-3xl bg-white p-6 shadow-soft md:col-span-2">
-                <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">Risk Level</h2>
-                <div className="mt-3 flex flex-wrap items-center gap-3">
-                  <span className={`rounded-full px-4 py-1 text-sm font-semibold ${riskPillClass}`}>{analysis.riskLevel}</span>
-                  <p className="text-slate-700">{analysis.riskExplanation}</p>
-                </div>
+                <h3 className="text-lg font-semibold text-deepNavy">Option Comparison</h3>
+                <ul className="mt-3 list-disc space-y-2 pl-5 text-slate-700">{analysis.optionComparison.map((item) => <li key={item}>{item}</li>)}</ul>
               </article>
-
-              <article className="rounded-3xl bg-white p-6 shadow-soft">
-                <h3 className="text-lg font-semibold text-deepNavy">Recommended Actions</h3>
-                <ul className="mt-3 list-disc space-y-2 pl-5 text-slate-700">
-                  {analysis.recommendedActions.map((item, idx) => (
-                    <li key={`${item}-${idx}`}>{item}</li>
-                  ))}
-                </ul>
-              </article>
-
-              <article className="rounded-3xl bg-white p-6 shadow-soft">
-                <div className="flex items-center justify-between gap-3">
-                  <h3 className="text-lg font-semibold text-deepNavy">Suggested HR Response</h3>
-                  <button
-                    type="button"
-                    onClick={copyResponse}
-                    className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-slate-50"
-                  >
-                    {copied ? 'Copied!' : 'Copy'}
-                  </button>
-                </div>
-                <p className="mt-3 whitespace-pre-wrap text-slate-700">{analysis.suggestedResponse}</p>
-              </article>
-
-              <article className="rounded-3xl bg-white p-6 shadow-soft">
-                <h3 className="text-lg font-semibold text-deepNavy">Documentation Checklist</h3>
-                <ul className="mt-3 list-disc space-y-2 pl-5 text-slate-700">
-                  {analysis.documentationChecklist.map((item, idx) => (
-                    <li key={`${item}-${idx}`}>{item}</li>
-                  ))}
-                </ul>
-              </article>
-
-              {analysis.legalWatchouts.length ? (
-                <article className="rounded-3xl bg-white p-6 shadow-soft md:col-span-2">
-                  <h3 className="text-lg font-semibold text-deepNavy">Legal Watchouts</h3>
-                  <ul className="mt-3 list-disc space-y-2 pl-5 text-slate-700">
-                    {analysis.legalWatchouts.map((item, idx) => (
-                      <li key={`${item}-${idx}`}>{item}</li>
-                    ))}
-                  </ul>
-                </article>
-              ) : null}
-            </>
-          ) : null}
-        </section>
+            ) : null}
+          </section>
+        ) : null}
       </div>
     </main>
   );
